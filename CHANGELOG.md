@@ -29,7 +29,7 @@ A review of the whole codebase, and what it found fixed. Details are in the comm
   start with `#`, and more.
 * CI packages releases (AppImage, macOS disk image, Windows zip) into a draft release on a tag, and
   checks sanitizers, versions, desktop metadata and formatting. Tests now include real
-  repositories driven through `git`: 366 in all, up from 187.
+  repositories driven through `git`: 372 in all, up from 187.
 * **A second review, of the branch as a whole.**
   * Credentials: a token used as the user name stays masked, a remote URL cannot inject lines into
     the credential helper, and a working-copy path cannot read or write outside the repository
@@ -62,6 +62,14 @@ A review of the whole codebase, and what it found fixed. Details are in the comm
   * A second Cancel is no longer undone by the first, closing a tab during a preview no longer
     blocks the window, and a cancel during the last submodule's fetch says Stopped.
   * A sign-in reply whose token is not a string is not taken as granted.
+* **Submodules and commits, from use.**
+  * Cloning brings submodules along, nested ones included. One that cannot be reached is named
+    in a warning, and the repository opens all the same.
+  * Discarding a submodule moved to another commit puts it back on the commit the repository
+    records, detached, instead of reporting success and leaving it where it was. Edits made inside
+    the submodule are left alone, and the message says so.
+  * Any commit can be checked out, from its menu in the graph, or a branch started from it. A
+    branch at that commit is offered first.
 * The two largest files are split up — the main window and the repository session — with no change
   in behaviour.
 * **History of a file or folder, and blame.** Right-click a file in a commit, a comparison or the

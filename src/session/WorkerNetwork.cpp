@@ -7,6 +7,7 @@
 #include "CredentialInventory.h"
 
 #include <QDir>
+#include <QFileInfo>
 
 namespace gity::session {
 
@@ -304,6 +305,37 @@ void RepoWorker::runClone(const QString& url, const QString& parentDir, const QS
 
     if (result.ok()) {
         const QString path = QDir(parentDir).filePath(folder);
+        // Its submodules too, nested ones included: a clone without them has
+        // empty folders where they go. A step of its own, not clone's
+        // --recurse-submodules, so a submodule that cannot be reached does
+        // not make the repository itself look as if it had failed to arrive.
+        // It opens either way.
+        if (QFileInfo::exists(QDir(path).filePath(QStringLiteral(".gitmodules")))) {
+            const GitResult submodules = GitProcess::runStreaming(
+                path,
+                {QStringLiteral("submodule"), QStringLiteral("update"), QStringLiteral("--init"),
+                 QStringLiteral("--recursive"), QStringLiteral("--progress")},
+                [this](const QString& line) { reportProgress(line); }, 3600000);
+            if (!submodules.ok()) {
+                const QString problem =
+                    GitProcess::aborting()
+                        ? QObject::tr("Stopped. The repository was cloned into %1, but not all "
+                                      "of its submodules.")
+                              .arg(folder)
+                        : QObject::tr("The repository was cloned into %1, but its submodules "
+                                      "could not all be: %2")
+                              .arg(folder, submodules.firstProblemLine());
+                emit networkFinished(verb, false, problem,
+                                     result.errorOutput + submodules.errorOutput);
+                emit cloneFinished(path);
+                return;
+            }
+            emit networkFinished(verb, true,
+                                 QObject::tr("cloned into %1, with its submodules").arg(folder),
+                                 result.errorOutput + submodules.errorOutput);
+            emit cloneFinished(path);
+            return;
+        }
         emit networkFinished(verb, true, QObject::tr("cloned into %1").arg(folder),
                              result.errorOutput);
         emit cloneFinished(path);

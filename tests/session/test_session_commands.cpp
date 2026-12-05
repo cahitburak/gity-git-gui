@@ -10,6 +10,8 @@
 
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 
@@ -167,6 +169,172 @@ TEST(SessionCommands, DiscardingANewStagedFileAfterTheFirstCommitStillWorks) {
     EXPECT_EQ(repo.read("a.txt"), "one\n");
     EXPECT_FALSE(QFileInfo::exists(repo.dir() + QStringLiteral("/staged.txt")));
     EXPECT_FALSE(repo.inIndex(QStringLiteral("staged.txt")));
+}
+
+namespace {
+
+/// `app` with `lib` as a submodule at lib's first commit, and lib one commit
+/// further on since: what the submodule moves to when it is pulled.
+void addMovedOnSubmodule(const TempRepo& app, const TempRepo& lib) {
+    lib.write("f.txt", "one\n");
+    lib.commitAll(QStringLiteral("one"));
+    app.write("a.txt", "a\n");
+    app.git({"-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.dir(), "lib"});
+    app.commitAll(QStringLiteral("add lib"));
+    lib.write("f.txt", "two\n");
+    lib.commitAll(QStringLiteral("two"));
+}
+
+gity::session::GitResult inSubmodule(const TempRepo& app, const QStringList& args) {
+    return gity::session::GitProcess::run(app.dir() + QStringLiteral("/lib"), args);
+}
+
+} // namespace
+
+TEST(SessionCommands, DiscardingASubmoduleBumpPutsTheSubmoduleBackDetached) {
+    // `restore` resets what the parent records but leaves the submodule's
+    // own checkout alone: the bump stayed, and Discard said it was done.
+    TempRepo lib;
+    TempRepo app;
+    addMovedOnSubmodule(app, lib);
+    const QString recorded = app.git({"rev-parse", "HEAD:lib"}).output.trimmed();
+    ASSERT_TRUE(
+        inSubmodule(app, {"-c", "protocol.file.allow=always", "pull", "-q", "origin", "main"})
+            .ok());
+    ASSERT_NE(inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed(), recorded);
+    ASSERT_FALSE(app.git({"status", "--porcelain"}).output.trimmed().isEmpty());
+
+    RepoSession session;
+    ASSERT_TRUE(openAndWait(session, app));
+    const Outcome outcome =
+        runEdit(session, [&] { session.requestDiscardPaths({QStringLiteral("lib")}); });
+    ASSERT_TRUE(outcome.arrived);
+    EXPECT_TRUE(outcome.ok) << outcome.message.toStdString();
+    EXPECT_EQ(inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed(), recorded);
+    EXPECT_FALSE(inSubmodule(app, {"symbolic-ref", "-q", "HEAD"}).ok()) << "detached";
+    EXPECT_TRUE(app.git({"status", "--porcelain"}).output.trimmed().isEmpty());
+}
+
+TEST(SessionCommands, DiscardingASubmoduleWithEditsOfItsOwnSaysSoAndKeepsThem) {
+    // Its own files are its own working copy's to discard, not the parent's:
+    // reported, not claimed as done, and not thrown away.
+    TempRepo lib;
+    TempRepo app;
+    addMovedOnSubmodule(app, lib);
+    const QString edited = app.dir() + QStringLiteral("/lib/f.txt");
+    {
+        QFile file(edited);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        file.write("edited\n");
+    }
+
+    RepoSession session;
+    ASSERT_TRUE(openAndWait(session, app));
+    const Outcome outcome =
+        runEdit(session, [&] { session.requestDiscardPaths({QStringLiteral("lib")}); });
+    ASSERT_TRUE(outcome.arrived);
+    EXPECT_FALSE(outcome.ok);
+    EXPECT_TRUE(outcome.message.contains(QStringLiteral("lib"))) << outcome.message.toStdString();
+    QFile file(edited);
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_EQ(file.readAll(), QByteArray("edited\n"));
+}
+
+namespace {
+
+struct Cloned {
+    bool finished = false;
+    bool ok = false;
+    QString summary;
+    QString opened;
+};
+
+/// Clones `url` into `parent/copy` and waits for the clone to report, and for
+/// the repository it opens.
+Cloned cloneAndWait(const QString& url, const QString& parent) {
+    // The submodules here are folders on disk, which git refuses to clone
+    // from inside a submodule update unless told it may.
+    qputenv("GIT_CONFIG_COUNT", "1");
+    qputenv("GIT_CONFIG_KEY_0", "protocol.file.allow");
+    qputenv("GIT_CONFIG_VALUE_0", "always");
+    Cloned cloned;
+    RepoSession session;
+    QEventLoop loop;
+    QObject::connect(&session, &RepoSession::networkFinished, &loop,
+                     [&](const QString&, bool ok, const QString& summary, const QString&) {
+                         cloned.finished = true;
+                         cloned.ok = ok;
+                         cloned.summary = summary;
+                     });
+    QObject::connect(&session, &RepoSession::cloneFinished, &loop, [&](const QString& path) {
+        cloned.opened = path;
+        loop.quit();
+    });
+    QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+    session.requestClone(url, parent, QStringLiteral("copy"));
+    loop.exec();
+    qunsetenv("GIT_CONFIG_COUNT");
+    qunsetenv("GIT_CONFIG_KEY_0");
+    qunsetenv("GIT_CONFIG_VALUE_0");
+    return cloned;
+}
+
+} // namespace
+
+TEST(SessionCommands, ACloneBringsItsSubmodulesAlong) {
+    // A plain clone left an empty folder where each submodule goes.
+    TempRepo lib;
+    TempRepo app;
+    addMovedOnSubmodule(app, lib);
+    QTemporaryDir parent;
+
+    const Cloned cloned = cloneAndWait(app.dir(), parent.path());
+    ASSERT_TRUE(cloned.finished);
+    EXPECT_TRUE(cloned.ok) << cloned.summary.toStdString();
+    EXPECT_EQ(cloned.opened, parent.path() + QStringLiteral("/copy"));
+    QFile file(parent.path() + QStringLiteral("/copy/lib/f.txt"));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly)) << "the submodule was not checked out";
+    EXPECT_EQ(file.readAll(), QByteArray("one\n")) << "at the commit the parent records";
+}
+
+TEST(SessionCommands, ACloneWhoseSubmoduleCannotBeReachedStillOpens) {
+    TempRepo lib;
+    TempRepo app;
+    addMovedOnSubmodule(app, lib);
+    app.git({"config", "-f", ".gitmodules", "submodule.lib.url",
+             app.dir() + QStringLiteral("/no-such-repository")});
+    app.commitAll(QStringLiteral("lib moved away"));
+    QTemporaryDir parent;
+
+    const Cloned cloned = cloneAndWait(app.dir(), parent.path());
+    ASSERT_TRUE(cloned.finished);
+    EXPECT_FALSE(cloned.ok);
+    EXPECT_TRUE(cloned.summary.contains(QStringLiteral("cloned into copy")))
+        << cloned.summary.toStdString();
+    EXPECT_EQ(cloned.opened, parent.path() + QStringLiteral("/copy")) << "opened all the same";
+}
+
+TEST(SessionCommands, ACommitChecksOutDetachedAndIsNamedByItsShortId) {
+    TempRepo repo;
+    repo.write("a.txt", "one\n");
+    repo.commitAll(QStringLiteral("one"));
+    const QString first = repo.head();
+    repo.write("a.txt", "two\n");
+    repo.commitAll(QStringLiteral("two"));
+
+    RepoSession session;
+    ASSERT_TRUE(openAndWait(session, repo));
+    const Outcome outcome = runEdit(session, [&] {
+        session.requestCheckout(first, RefKind::Detached, RepoSession::LocalChanges::Keep, false);
+    });
+    ASSERT_TRUE(outcome.arrived);
+    EXPECT_TRUE(outcome.ok) << outcome.message.toStdString();
+    EXPECT_EQ(repo.head(), first);
+    EXPECT_FALSE(gity::session::GitProcess::run(repo.dir(), {"symbolic-ref", "-q", "HEAD"}).ok())
+        << "detached";
+    EXPECT_EQ(repo.read("a.txt"), "one\n");
+    EXPECT_TRUE(outcome.message.contains(first.left(8)));
+    EXPECT_FALSE(outcome.message.contains(first)) << outcome.message.toStdString();
 }
 
 TEST(SessionCommands, CancelStopsAFetchTheWorkerHasNotReportedStartingYet) {
