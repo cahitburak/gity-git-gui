@@ -23,6 +23,11 @@ struct SwitchContext {
     bool sameCommit = false;
 };
 
+/// How `ref` is named to the user when switching to it: a remote branch by the
+/// local one it becomes, a full commit id by its first eight characters, and
+/// anything else as it is.
+[[nodiscard]] QString switchTargetName(const QString& ref, RefKind kind);
+
 /// `ref` by shorthand: "main", "origin/main", a tag or a commit id. Either
 /// pointer may be null while it has not loaded.
 [[nodiscard]] SwitchContext switchContext(const gity::git::RefSet* refs,

@@ -87,7 +87,7 @@ CheckoutDialog::CheckoutDialog(const QString& ref, const gity::session::SwitchCo
                                int changedFiles, const QString& headName, QWidget* parent)
     : QDialog(parent), hasSubmodules_(context.hasSubmodules) {
     // A remote branch is switched to as the local branch tracking it.
-    const QString shown = context.kind == RefKind::Remote ? ref.section(QChar('/'), 1) : ref;
+    const QString shown = gity::session::switchTargetName(ref, context.kind);
     setWindowTitle(tr("Switch to %1").arg(shown));
     setMinimumWidth(500);
     auto* layout = new QVBoxLayout(this);
@@ -145,9 +145,13 @@ NewBranchDialog::NewBranchDialog(const QString& base, const gity::session::Switc
     setWindowTitle(tr("New Branch"));
     setMinimumWidth(500);
     auto* layout = new QVBoxLayout(this);
+    const QString shown = context.kind == gity::session::RefKind::Remote
+                              ? base
+                              : gity::session::switchTargetName(base, context.kind);
 
-    auto* intro = new QLabel(
-        base.isEmpty() ? tr("Starts at the current commit.") : tr("Starts at %1.").arg(base), this);
+    auto* intro = new QLabel(base.isEmpty() ? tr("Starts at the current commit.")
+                                            : tr("Starts at %1.").arg(shown),
+                             this);
     setPlainText(intro);
     intro->setWordWrap(true);
     layout->addWidget(intro);
@@ -172,7 +176,7 @@ NewBranchDialog::NewBranchDialog(const QString& base, const gity::session::Switc
     choice_ = std::make_unique<ChangesChoice>(this, layout, tr("the new branch"));
 
     update_ = new QCheckBox(
-        tr("Update submodules to the commits %1 records").arg(base.isEmpty() ? tr("it") : base),
+        tr("Update submodules to the commits %1 records").arg(base.isEmpty() ? tr("it") : shown),
         this);
     update_->setChecked(true);
     layout->addWidget(update_);

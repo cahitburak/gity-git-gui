@@ -1,6 +1,7 @@
 // RepoWorker: switching, creating and deleting branches, tags, resets and
 // stashes — the local commands that move refs.
 #include "RepoWorker.h"
+#include "SwitchContext.h"
 
 #include "core/git/Submodules.h"
 
@@ -14,7 +15,7 @@ void RepoWorker::runCheckout(const QString& ref, int kindValue, int changesValue
     // The branch being arrived at, and the switch that gets there. A remote
     // branch becomes a local one tracking it — `git switch origin/x` is refused
     // outright — unless a local one of that name exists already.
-    QString target = ref;
+    QString target = switchTargetName(ref, kind);
     QStringList args{QStringLiteral("switch")};
     if (kind == Kind::Remote) {
         const QString local = ref.section(QChar('/'), 1);

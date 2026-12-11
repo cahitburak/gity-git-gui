@@ -117,6 +117,29 @@ void MainWindow::onCommitContextMenu(qsizetype row, const QPoint& globalPos) {
     const auto glyph = [](Glyph which) { return gity::ui::icons::themed(which); };
 
     QMenu menu(this);
+    // A branch at this commit is what checking it out almost always means, so
+    // each is offered first; the commit itself is checked out detached, on no
+    // branch, which the sidebar then flags.
+    QList<QPair<QAction*, QString>> branchCheckouts;
+    if (currentRefs_) {
+        char hex[GIT_OID_SHA1_HEXSIZE + 1] = {};
+        for (const auto& branch : currentRefs_->localBranches) {
+            git_oid_tostr(hex, sizeof(hex), &branch.target);
+            if (!branch.isHead && QString::fromLatin1(hex) == oid) {
+                const QString name = QString::fromStdString(branch.name);
+                QAction* action =
+                    menu.addAction(glyph(Glyph::Checkout), tr("Checkout %1").arg(name));
+                gity::ui::describeCommand(action, tr("Switch to this branch."),
+                                          QStringLiteral("switch %1").arg(name));
+                branchCheckouts.append({action, name});
+            }
+        }
+    }
+    QAction* checkout =
+        menu.addAction(glyph(Glyph::Checkout), tr("Checkout %1 (detached)").arg(shortId));
+    QAction* branchHere =
+        menu.addAction(glyph(Glyph::NewBranch), tr("New Branch from %1…").arg(shortId));
+    menu.addSeparator();
     // Both verbs act on the commit under the cursor, so both name it. A menu
     // that says only "Revert" leaves the user checking which row was selected.
     QAction* pick = menu.addAction(glyph(Glyph::CherryPick),
@@ -134,6 +157,12 @@ void MainWindow::onCommitContextMenu(qsizetype row, const QPoint& globalPos) {
 
     using gity::ui::describeCommand;
     menu.setToolTipsVisible(true);
+    describeCommand(checkout,
+                    tr("Put the working copy at this commit, on no branch. Make a branch before "
+                       "committing here, or those commits are easy to lose."),
+                    QStringLiteral("switch --detach %1").arg(shortId));
+    describeCommand(branchHere, tr("Start a new branch at this commit."),
+                    QStringLiteral("switch -c <name> %1").arg(shortId));
     describeCommand(pick, tr("Apply this commit's change on top of the current branch."),
                     QStringLiteral("cherry-pick %1").arg(shortId));
     describeCommand(revert, tr("Add a new commit that undoes this one."),
@@ -150,6 +179,20 @@ void MainWindow::onCommitContextMenu(qsizetype row, const QPoint& globalPos) {
     }
     if (chosen == copy) {
         QGuiApplication::clipboard()->setText(oid);
+        return;
+    }
+    for (const auto& [action, name] : std::as_const(branchCheckouts)) {
+        if (chosen == action) {
+            confirmCheckout(name);
+            return;
+        }
+    }
+    if (chosen == checkout) {
+        confirmCheckout(oid);
+        return;
+    }
+    if (chosen == branchHere) {
+        openNewBranchDialog(oid);
         return;
     }
     if (chosen == pick) {

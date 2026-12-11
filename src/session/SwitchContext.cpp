@@ -1,8 +1,20 @@
 #include "SwitchContext.h"
 
+#include <QRegularExpression>
 #include <QStringList>
 
 namespace gity::session {
+
+QString switchTargetName(const QString& ref, RefKind kind) {
+    if (kind == RefKind::Remote) {
+        return ref.section(QChar('/'), 1);
+    }
+    static const QRegularExpression fullId(QStringLiteral("^[0-9a-f]{40}$"));
+    if (kind == RefKind::Detached && fullId.match(ref).hasMatch()) {
+        return ref.left(8);
+    }
+    return ref;
+}
 
 SwitchContext switchContext(const gity::git::RefSet* refs,
                             const gity::git::WorkingCopyStatus* status, const QString& ref) {

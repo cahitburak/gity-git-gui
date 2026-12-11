@@ -81,3 +81,14 @@ TEST(SwitchContext, NothingLoadedYetAsksNothingOfSubmodules) {
     EXPECT_EQ(context.submoduleChanges, 0);
     EXPECT_FALSE(context.sameCommit);
 }
+
+TEST(SwitchContext, ACommitIsNamedByItsShortIdAndABranchAsItIs) {
+    using gity::session::switchTargetName;
+    const QString id = QStringLiteral("0123456789abcdef0123456789abcdef01234567");
+    EXPECT_EQ(switchTargetName(id, RefKind::Detached), QStringLiteral("01234567"));
+    EXPECT_EQ(switchTargetName(QStringLiteral("v1.0"), RefKind::Detached), QStringLiteral("v1.0"));
+    EXPECT_EQ(switchTargetName(QStringLiteral("origin/feature"), RefKind::Remote),
+              QStringLiteral("feature"));
+    // A branch named like a commit id is still a branch.
+    EXPECT_EQ(switchTargetName(id, RefKind::Local), id);
+}

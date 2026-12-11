@@ -5,6 +5,7 @@
 #include "IndexWrites.h"
 #include "RepoWatcher.h"
 #include "WorkdirPaths.h"
+#include "core/git/Submodules.h"
 
 #include <QDir>
 #include <QFile>
@@ -149,6 +150,7 @@ void RepoWorker::discardPaths(const QStringList& paths) {
     }
 
     RepoState undoBefore = beginUndo();
+    QStringList submodules;
     if (!tracked.isEmpty()) {
         // --literal-pathspecs: these are file names, not patterns. Read as a
         // glob, discarding `[id].tsx` also reverts `d.tsx` — measured, and
@@ -179,6 +181,35 @@ void RepoWorker::discardPaths(const QStringList& paths) {
             refreshStatus();
             return;
         }
+
+        // `restore` puts back the commit the parent records for a submodule
+        // but leaves the submodule's own checkout where it is, so a bump
+        // discarded that way was still there. `submodule update` moves it
+        // back, detached at the recorded commit as a fresh clone has it, and
+        // refuses rather than overwrite changes made inside it.
+        if (!unborn) {
+            for (const auto& submodule : gity::git::listSubmodules(repo_.get())) {
+                const QString path = QString::fromStdString(submodule.path);
+                if (submodule.initialised && tracked.contains(path)) {
+                    submodules << path;
+                }
+            }
+        }
+        if (!submodules.isEmpty()) {
+            QStringList update{QStringLiteral("submodule"), QStringLiteral("update"),
+                               QStringLiteral("--recursive"), QStringLiteral("--")};
+            update += submodules;
+            const GitResult moved = GitProcess::run(workdir_, update, 600000);
+            if (!moved.ok()) {
+                endUndo(QObject::tr("Discard"), std::move(undoBefore), true);
+                emit historyEditFinished(
+                    QObject::tr("Discard"), false, false,
+                    QObject::tr("Could not move %1 back to the commit recorded here: %2")
+                        .arg(submodules.join(QStringLiteral(", ")), moved.firstProblemLine()));
+                refreshStatus();
+                return;
+            }
+        }
     }
 
     // Reported, not ignored: a file that could not be deleted is still there,
@@ -202,6 +233,29 @@ void RepoWorker::discardPaths(const QStringList& paths) {
         endUndo(QObject::tr("Discard"), std::move(undoBefore), true);
         emit historyEditFinished(QObject::tr("Discard"), false, false,
                                  QObject::tr("Could not delete %1").arg(stuck.join(", ")));
+        refreshStatus();
+        return;
+    }
+
+    // A submodule's own edits belong to its working copy, which discarding
+    // here does not touch: said so, rather than claimed as discarded while
+    // the submodule stays in the list.
+    QStringList edited;
+    if (!submodules.isEmpty()) {
+        for (const auto& submodule : gity::git::listSubmodules(repo_.get())) {
+            const QString path = QString::fromStdString(submodule.path);
+            if (submodule.dirty && submodules.contains(path)) {
+                edited << path;
+            }
+        }
+    }
+    if (!edited.isEmpty()) {
+        endUndo(QObject::tr("Discard"), std::move(undoBefore), true);
+        emit historyEditFinished(
+            QObject::tr("Discard"), false, false,
+            QObject::tr("%1 has changes of its own inside it, which discarding here leaves "
+                        "alone. Open it to see them.")
+                .arg(edited.join(QStringLiteral(", "))));
         refreshStatus();
         return;
     }
