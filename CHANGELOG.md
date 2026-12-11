@@ -29,7 +29,7 @@ A review of the whole codebase, and what it found fixed. Details are in the comm
   start with `#`, and more.
 * CI packages releases (AppImage, macOS disk image, Windows zip) into a draft release on a tag, and
   checks sanitizers, versions, desktop metadata and formatting. Tests now include real
-  repositories driven through `git`: 372 in all, up from 187.
+  repositories driven through `git`: 374 in all, up from 187.
 * **A second review, of the branch as a whole.**
   * Credentials: a token used as the user name stays masked, a remote URL cannot inject lines into
     the credential helper, and a working-copy path cannot read or write outside the repository

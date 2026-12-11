@@ -215,6 +215,70 @@ TEST(SessionCommands, DiscardingASubmoduleBumpPutsTheSubmoduleBackDetached) {
     EXPECT_TRUE(app.git({"status", "--porcelain"}).output.trimmed().isEmpty());
 }
 
+TEST(SessionCommands, UndoingASubmoduleDiscardMovesTheSubmoduleBackToo) {
+    TempRepo lib;
+    TempRepo app;
+    addMovedOnSubmodule(app, lib);
+    const QString recorded = app.git({"rev-parse", "HEAD:lib"}).output.trimmed();
+    ASSERT_TRUE(
+        inSubmodule(app, {"-c", "protocol.file.allow=always", "pull", "-q", "origin", "main"})
+            .ok());
+    const QString pulled = inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed();
+    ASSERT_NE(pulled, recorded);
+
+    RepoSession session;
+    ASSERT_TRUE(openAndWait(session, app));
+    ASSERT_TRUE(runEdit(session, [&] { session.requestDiscardPaths({QStringLiteral("lib")}); }).ok);
+    ASSERT_EQ(inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed(), recorded);
+
+    const Outcome undone = runEdit(session, [&] { session.requestUndo(); });
+    ASSERT_TRUE(undone.arrived);
+    EXPECT_TRUE(undone.ok) << undone.message.toStdString();
+    EXPECT_EQ(inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed(), pulled)
+        << "the bump is back in the submodule, not only in what the parent shows";
+    EXPECT_FALSE(app.git({"status", "--porcelain"}).output.trimmed().isEmpty());
+
+    const Outcome redone = runEdit(session, [&] { session.requestRedo(); });
+    ASSERT_TRUE(redone.arrived);
+    EXPECT_TRUE(redone.ok) << redone.message.toStdString();
+    EXPECT_EQ(inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed(), recorded);
+    EXPECT_TRUE(app.git({"status", "--porcelain"}).output.trimmed().isEmpty());
+}
+
+TEST(SessionCommands, UndoingACheckoutThatUpdatedSubmodulesMovesThemBack) {
+    TempRepo lib;
+    TempRepo app;
+    addMovedOnSubmodule(app, lib);
+    const QString older = app.git({"rev-parse", "HEAD:lib"}).output.trimmed();
+    // A branch that records lib one commit on.
+    app.git({"switch", "-q", "-c", "newer"});
+    ASSERT_TRUE(
+        inSubmodule(app, {"-c", "protocol.file.allow=always", "pull", "-q", "origin", "main"})
+            .ok());
+    app.commitAll(QStringLiteral("lib to two"));
+    const QString newer = app.git({"rev-parse", "HEAD:lib"}).output.trimmed();
+    ASSERT_NE(newer, older);
+    app.git({"switch", "-q", "main"});
+    app.git({"submodule", "update", "-q"});
+    ASSERT_EQ(inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed(), older);
+
+    RepoSession session;
+    ASSERT_TRUE(openAndWait(session, app));
+    ASSERT_TRUE(runEdit(session, [&] {
+                    session.requestCheckout(QStringLiteral("newer"), RefKind::Local,
+                                            RepoSession::LocalChanges::Keep, true);
+                }).ok);
+    ASSERT_EQ(inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed(), newer);
+
+    const Outcome undone = runEdit(session, [&] { session.requestUndo(); });
+    ASSERT_TRUE(undone.arrived);
+    EXPECT_TRUE(undone.ok) << undone.message.toStdString();
+    EXPECT_EQ(app.git({"symbolic-ref", "HEAD"}).output.trimmed(), "refs/heads/main");
+    EXPECT_EQ(inSubmodule(app, {"rev-parse", "HEAD"}).output.trimmed(), older);
+    EXPECT_TRUE(app.git({"status", "--porcelain"}).output.trimmed().isEmpty())
+        << "left at newer's commit, the submodule shows as changed on main";
+}
+
 TEST(SessionCommands, DiscardingASubmoduleWithEditsOfItsOwnSaysSoAndKeepsThem) {
     // Its own files are its own working copy's to discard, not the parent's:
     // reported, not claimed as done, and not thrown away.
